@@ -56,7 +56,7 @@ public final class DiscoveryHistory {
             return;
         }
         String server = mc.getCurrentServer() != null ? mc.getCurrentServer().ip : "local-world";
-        String key = server + "|" + mc.level.dimension().location();
+        String key = server + "|" + mc.level.dimension().identifier();
         if (mc.level != activeLevel || !key.equals(activeKey)) {
             flush();
             reset();
