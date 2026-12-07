@@ -151,8 +151,11 @@ public final class DonutVisionScreen extends Screen {
             }
             case SETTINGS -> {
                 // Top of Settings: visible immediately without scrolling.
-                toggle("Air-first (needs support)", "Build upper reachable blocks first", 
+                toggle("AirPlace (experimental)", "Try floating blocks; server may reject",
                         x1, startY,
+                        SchematicAssist::airPlaceEnabled, SchematicAssist::toggleAirPlaceEnabled);
+                toggle("Air-first (supported)", "Prefer upper blocks with real support",
+                        x2, startY,
                         SchematicAssist::airFirst, SchematicAssist::toggleAirFirst);
                 slider("Block ESP range", "10 blocks to infinity", x1, startY + 74, panelWidth - 42,
                         () -> BlockEsp.stepIndex(BlockEsp.radius()) / (double)(BlockEsp.RANGE_STEPS.length - 1),
@@ -255,7 +258,7 @@ public final class DonutVisionScreen extends Screen {
         g.fill(left + 16, top + 1, left + 21, top + 52, 0x55FF8A25);
         g.text(font, "DONUT", left + 30, top + 18, TEXT, true);
         g.text(font, "VISION", left + 66, top + 18, ORANGE_BRIGHT, true);
-        g.text(font, "v1.9.9-AF // RSHIFT + F10", left + panelWidth - 167, top + 18, DIM, false);
+        g.text(font, "v1.9.9-AP // RSHIFT + F10", left + panelWidth - 167, top + 18, DIM, false);
 
         double pulse = (Math.sin(now / 1_000_000_000.0 * 2.5) + 1.0) / 2.0;
         int pulseW = 18 + (int)(pulse * 18);

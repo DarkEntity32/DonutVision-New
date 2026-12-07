@@ -32,8 +32,10 @@ import java.util.List;
  * hotbar slots 1..9, and use a normal client interaction against a visible real
  * neighbor. The server performs its usual distance and placement checks.
  *
- * This deliberately does not spoof reach, place unsupported blocks in mid-air,
- * or edit real world blocks locally. Complex directional states may differ.
+ * Optional experimental AirPlace sends a regular use-on-block interaction
+ * targeting the requested empty schematic cell. Some vanilla-compatible servers
+ * may accept it, but server protection plugins can reject it. No reach spoofing
+ * or local block editing is performed. Complex directional states may differ.
  */
 public final class SchematicAssist {
     private static final double VANILLA_REACH = 4.5;
@@ -48,6 +50,7 @@ public final class SchematicAssist {
 
     private static boolean enabled;
     private static boolean airFirst = true;
+    private static boolean airPlaceEnabled = false;
     private static double radius = VANILLA_REACH;
     private static int previewCursor;
     private static BlockPos previewOrigin;
@@ -68,6 +71,12 @@ public final class SchematicAssist {
         return FabricLoader.getInstance().isModLoaded("litematica");
     }
     public static String status() { return status; }
+    public static boolean airPlaceEnabled() { return airPlaceEnabled; }
+    public static void setAirPlaceEnabled(boolean enabled) { airPlaceEnabled = enabled; }
+    public static void toggleAirPlaceEnabled() {
+        airPlaceEnabled = !airPlaceEnabled;
+        ClientSettings.save();
+    }
     public static boolean airFirst() { return airFirst; }
     public static void setAirFirst(boolean value) { airFirst = value; }
     public static void toggleAirFirst() {
@@ -150,9 +159,13 @@ public final class SchematicAssist {
             nextAttempt = ticks + PLACE_DELAY_TICKS;
             if (result.consumesAction()) {
                 mc.player.swing(InteractionHand.MAIN_HAND);
-                status = "Placing: " + candidate.pos().toShortString();
+                status = candidate.airPlace()
+                        ? "AirPlace attempted: " + candidate.pos().toShortString()
+                        : "Placing: " + candidate.pos().toShortString();
             } else {
-                status = "Placement refused; check support";
+                status = candidate.airPlace()
+                        ? "AirPlace refused (server or client rules)"
+                        : "Placement refused; check support";
             }
             return;
         }
@@ -174,7 +187,8 @@ public final class SchematicAssist {
         } else if (search.missingItems()) {
             status = "Required blocks missing in hotbar 1-9";
         } else if (search.hasTargets()) {
-            status = "Air needs a nearby support block";
+            status = airPlaceEnabled ? "AirPlace: no clear reachable target"
+                    : "AirPlace OFF: blocks need support";
         } else {
             status = "No unfinished schematic near player";
         }
@@ -184,7 +198,7 @@ public final class SchematicAssist {
     /**
      * Cached, distance-ordered offsets avoid rebuilding the full 3D scan list
      * on every right-click. Air-first prefers higher reachable positions, but
-     * NEVER attempts placement without a real neighboring face.
+     * Optionally attempts direct AirPlace for missing cells without support.
      */
     private static BlockPos[] orderedOffsets(int range, boolean upperFirst) {
         List<BlockPos> offsets = new ArrayList<>();
@@ -210,13 +224,14 @@ public final class SchematicAssist {
         BlockPos origin = BlockPos.containing(eye);
         boolean hasTargets = false;
         boolean missingItems = false;
+        double buildReach = Math.min(VANILLA_REACH, radius);
         BlockPos[] offsets = airFirst ? AIR_FIRST : NEAR_FIRST;
 
         for (BlockPos delta : offsets) {
             BlockPos pos = origin.offset(delta.getX(), delta.getY(), delta.getZ());
             // Check the cheap distance / retry constraints first.
-            if (Vec3.atCenterOf(pos).distanceToSqr(eye) > (VANILLA_REACH + 0.7)
-                    * (VANILLA_REACH + 0.7)) continue;
+            if (Vec3.atCenterOf(pos).distanceToSqr(eye) > (buildReach + 0.6)
+                    * (buildReach + 0.6)) continue;
             if (attemptedPositions.containsKey(pos.asLong())) continue;
             if (!mc.level.hasChunkAt(pos) || !mc.level.getBlockState(pos).isAir()) continue;
             if (mc.player.getBoundingBox().intersects(new AABB(pos))) continue;
@@ -225,10 +240,17 @@ public final class SchematicAssist {
             hasTargets = true;
             int slot = hotbarSlot(mc, desired.getBlock().asItem());
             if (slot == -1) { missingItems = true; continue; }
-            BlockHitResult face = findVisibleSupport(mc, eye, pos);
+            BlockHitResult face = findVisibleSupport(mc, eye, pos, buildReach);
             if (face != null) {
-                // First reachable result wins: no expensive full-volume scoring.
-                return new SearchResult(new Candidate(pos, slot, face), true, missingItems);
+                return new SearchResult(new Candidate(pos, slot, face, false), true, missingItems);
+            }
+            // Actual air-place request, NOT just "Air-first" sorting. It does not
+            // change world data locally or hide actions from the server.
+            if (airPlaceEnabled) {
+                BlockHitResult air = airHit(mc, eye, pos, buildReach);
+                if (air != null) {
+                    return new SearchResult(new Candidate(pos, slot, air, true), true, missingItems);
+                }
             }
         }
         return new SearchResult(null, hasTargets, missingItems);
@@ -268,7 +290,8 @@ public final class SchematicAssist {
         return -1;
     }
 
-    private static BlockHitResult findVisibleSupport(Minecraft mc, Vec3 eye, BlockPos target) {
+    private static BlockHitResult findVisibleSupport(Minecraft mc, Vec3 eye, BlockPos target,
+                                                      double buildReach) {
         for (Direction side : new Direction[]{Direction.UP, Direction.NORTH,
                 Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.DOWN}) {
             BlockPos neighbor = target.relative(side.getOpposite());
@@ -278,7 +301,7 @@ public final class SchematicAssist {
             Vec3 click = new Vec3(target.getX() + 0.5 - 0.5 * side.getStepX(),
                     target.getY() + 0.5 - 0.5 * side.getStepY(),
                     target.getZ() + 0.5 - 0.5 * side.getStepZ());
-            if (eye.distanceToSqr(click) > VANILLA_REACH * VANILLA_REACH) continue;
+            if (eye.distanceToSqr(click) > buildReach * buildReach) continue;
             Vec3 inside = click.add(-side.getStepX() * 0.02,
                     -side.getStepY() * 0.02, -side.getStepZ() * 0.02);
             BlockHitResult ray = mc.level.clip(new ClipContext(
@@ -289,6 +312,25 @@ public final class SchematicAssist {
             return new BlockHitResult(click, side, neighbor, false);
         }
         return null;
+    }
+
+    /**
+     * Tries a vanilla use-on-block packet with the target cell itself as the
+     * interaction position. The server may reject this, especially on protected
+     * multiplayer servers. Require an unobstructed ray and normal reach.
+     */
+    private static BlockHitResult airHit(Minecraft mc, Vec3 eye, BlockPos target,
+                                         double buildReach) {
+        Vec3 center = Vec3.atCenterOf(target);
+        if (eye.distanceToSqr(center) > buildReach * buildReach) return null;
+        HitResult ray = mc.level.clip(new ClipContext(eye, center,
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
+        if (ray.getType() != HitResult.Type.MISS) return null;
+
+        // For replaceable air the BlockPlaceContext uses the clicked cell.
+        // UP is a stable face for basic blocks; directional blocks may still
+        // require manual placement or Litematica's own orientation handling.
+        return new BlockHitResult(center, Direction.UP, target, false);
     }
 
     private static Level schematicWorld() {
@@ -321,7 +363,8 @@ public final class SchematicAssist {
         }
     }
 
-    private record Candidate(BlockPos pos, int hotbarSlot, BlockHitResult hit) {}
+    private record Candidate(BlockPos pos, int hotbarSlot, BlockHitResult hit,
+                             boolean airPlace) {}
     private record SearchResult(Candidate placeable, boolean hasTargets, boolean missingItems) {}
     private record HotbarTarget(int slot) {}
 }
