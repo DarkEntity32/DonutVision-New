@@ -19,6 +19,9 @@ import net.minecraft.world.phys.Vec3;
 import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
 /**
  * DonutVision Schematic Printer. It reads the placed schematic's virtual world,
@@ -33,14 +36,21 @@ import java.util.Map;
  * or edit real world blocks locally. Complex directional states may differ.
  */
 public final class SchematicAssist {
-    private static final double VANILLA_REACH = 4.4;
+    private static final double VANILLA_REACH = 4.5;
     private static final int MAX_SCAN = 5;
     private static final int HOTBAR_PREVIEW_RANGE = 10;
-    private static final int PLACE_DELAY_TICKS = 4;
-    private static final int RETRY_DELAY_TICKS = 30;
+    private static final int PLACE_DELAY_TICKS = 5;
+    private static final int RETRY_DELAY_TICKS = 25;
+    private static final int PREVIEW_SCAN_BUDGET = 320;
+    private static final BlockPos[] NEAR_FIRST = orderedOffsets(MAX_SCAN, false);
+    private static final BlockPos[] AIR_FIRST = orderedOffsets(MAX_SCAN, true);
+    private static final BlockPos[] PREVIEW = orderedOffsets(HOTBAR_PREVIEW_RANGE, false);
 
     private static boolean enabled;
-    private static double radius = 4.25;
+    private static boolean airFirst = true;
+    private static double radius = VANILLA_REACH;
+    private static int previewCursor;
+    private static BlockPos previewOrigin;
     private static String status = "OFF";
     private static boolean reflected;
     private static Method worldGetter;
@@ -58,6 +68,12 @@ public final class SchematicAssist {
         return FabricLoader.getInstance().isModLoaded("litematica");
     }
     public static String status() { return status; }
+    public static boolean airFirst() { return airFirst; }
+    public static void setAirFirst(boolean value) { airFirst = value; }
+    public static void toggleAirFirst() {
+        airFirst = !airFirst;
+        ClientSettings.save();
+    }
     public static double snapRadius() { return radius; }
     public static void setSnapRadius(double value) {
         if (Double.isFinite(value)) radius = Math.max(1.5, Math.min(VANILLA_REACH, value));
@@ -68,6 +84,8 @@ public final class SchematicAssist {
         nextAttempt = 0;
         clickUntil = 0;
         attemptedPositions.clear();
+        previewCursor = 0;
+        previewOrigin = null;
         status = enabled ? "ON - hold RMB to build" : "OFF - normal block placing";
     }
 
@@ -104,13 +122,15 @@ public final class SchematicAssist {
         if (schematic != lastSchematic) {
             lastSchematic = schematic;
             attemptedPositions.clear();
+            previewOrigin = null;
+            previewCursor = 0;
         }
         if (!mc.options.keyUse.isDown() && ticks > clickUntil) {
             status = "ON - hold RMB to build";
             return;
         }
         if (ticks < nextAttempt) return;
-        attemptedPositions.entrySet().removeIf(entry -> entry.getValue() <= ticks);
+        if (ticks % 20 == 0) attemptedPositions.entrySet().removeIf(entry -> entry.getValue() <= ticks);
 
         // Placement is searched independently of where the crosshair points.
         SearchResult search = findPlaceable(mc, schematic);
@@ -154,73 +174,87 @@ public final class SchematicAssist {
         } else if (search.missingItems()) {
             status = "Required blocks missing in hotbar 1-9";
         } else if (search.hasTargets()) {
-            status = "No visible support within reach";
+            status = "Air needs a nearby support block";
         } else {
             status = "No unfinished schematic near player";
         }
-        nextAttempt = ticks + 10;
+        nextAttempt = ticks + 8;
+    }
+
+    /**
+     * Cached, distance-ordered offsets avoid rebuilding the full 3D scan list
+     * on every right-click. Air-first prefers higher reachable positions, but
+     * NEVER attempts placement without a real neighboring face.
+     */
+    private static BlockPos[] orderedOffsets(int range, boolean upperFirst) {
+        List<BlockPos> offsets = new ArrayList<>();
+        for (int dy = -range; dy <= range; dy++) {
+            for (int dx = -range; dx <= range; dx++) {
+                for (int dz = -range; dz <= range; dz++) {
+                    offsets.add(new BlockPos(dx, dy, dz));
+                }
+            }
+        }
+        Comparator<BlockPos> cmp = Comparator.comparingDouble(pos -> {
+            double distance = pos.getX() * pos.getX() + pos.getY() * pos.getY()
+                    + pos.getZ() * pos.getZ();
+            // Preference only; the placement checks below still enforce reach.
+            return upperFirst ? distance - pos.getY() * 2.4 : distance;
+        });
+        offsets.sort(cmp);
+        return offsets.toArray(new BlockPos[0]);
     }
 
     private static SearchResult findPlaceable(Minecraft mc, Level schematic) {
         Vec3 eye = mc.player.getEyePosition();
         BlockPos origin = BlockPos.containing(eye);
-        Candidate best = null;
-        double bestScore = Double.POSITIVE_INFINITY;
         boolean hasTargets = false;
         boolean missingItems = false;
-        for (int dy = -MAX_SCAN; dy <= MAX_SCAN; dy++) {
-            for (int dx = -MAX_SCAN; dx <= MAX_SCAN; dx++) {
-                for (int dz = -MAX_SCAN; dz <= MAX_SCAN; dz++) {
-                    BlockPos pos = origin.offset(dx, dy, dz);
-                    double distance = Vec3.atCenterOf(pos).distanceToSqr(eye);
-                    if (distance > radius * radius) continue;
-                    if (attemptedPositions.containsKey(pos.asLong())) continue;
-                    if (!mc.level.hasChunkAt(pos) || !mc.level.getBlockState(pos).isAir()) continue;
-                    if (mc.player.getBoundingBox().intersects(new AABB(pos))) continue;
-                    BlockState desired = schematic.getBlockState(pos);
-                    if (desired.isAir()) continue;
-                    hasTargets = true;
-                    int slot = hotbarSlot(mc, desired.getBlock().asItem());
-                    if (slot == -1) { missingItems = true; continue; }
-                    BlockHitResult face = findVisibleSupport(mc, eye, pos);
-                    if (face == null) continue;
-                    // Start at the lowest accessible layer, then nearest position.
-                    double score = pos.getY() * 1000.0 + distance;
-                    if (score < bestScore) {
-                        bestScore = score;
-                        best = new Candidate(pos, slot, face);
-                    }
-                }
+        BlockPos[] offsets = airFirst ? AIR_FIRST : NEAR_FIRST;
+
+        for (BlockPos delta : offsets) {
+            BlockPos pos = origin.offset(delta.getX(), delta.getY(), delta.getZ());
+            // Check the cheap distance / retry constraints first.
+            if (Vec3.atCenterOf(pos).distanceToSqr(eye) > (VANILLA_REACH + 0.7)
+                    * (VANILLA_REACH + 0.7)) continue;
+            if (attemptedPositions.containsKey(pos.asLong())) continue;
+            if (!mc.level.hasChunkAt(pos) || !mc.level.getBlockState(pos).isAir()) continue;
+            if (mc.player.getBoundingBox().intersects(new AABB(pos))) continue;
+            BlockState desired = schematic.getBlockState(pos);
+            if (desired.isAir()) continue;
+            hasTargets = true;
+            int slot = hotbarSlot(mc, desired.getBlock().asItem());
+            if (slot == -1) { missingItems = true; continue; }
+            BlockHitResult face = findVisibleSupport(mc, eye, pos);
+            if (face != null) {
+                // First reachable result wins: no expensive full-volume scoring.
+                return new SearchResult(new Candidate(pos, slot, face), true, missingItems);
             }
         }
-        return new SearchResult(best, hasTargets, missingItems);
+        return new SearchResult(null, hasTargets, missingItems);
     }
 
+    /**
+     * Preview scanning is deliberately spread over multiple ticks. Previously
+     * a failed placement triggered a second 9,261-block scan in one frame.
+     */
     private static HotbarTarget findMissingItem(Minecraft mc, Level schematic) {
-        Vec3 eye = mc.player.getEyePosition();
-        BlockPos origin = BlockPos.containing(eye);
-        HotbarTarget best = null;
-        double bestDist = Double.POSITIVE_INFINITY;
-        // Limit the secondary preview scan to a small loaded area. It has no
-        // effect on where server-side placements are allowed.
-        for (int dy = -HOTBAR_PREVIEW_RANGE; dy <= HOTBAR_PREVIEW_RANGE; dy++) {
-            for (int dx = -HOTBAR_PREVIEW_RANGE; dx <= HOTBAR_PREVIEW_RANGE; dx++) {
-                for (int dz = -HOTBAR_PREVIEW_RANGE; dz <= HOTBAR_PREVIEW_RANGE; dz++) {
-                    BlockPos pos = origin.offset(dx, dy, dz);
-                    if (!mc.level.hasChunkAt(pos) || !mc.level.getBlockState(pos).isAir()) continue;
-                    BlockState desired = schematic.getBlockState(pos);
-                    if (desired.isAir()) continue;
-                    int slot = hotbarSlot(mc, desired.getBlock().asItem());
-                    if (slot < 0) continue;
-                    double distance = Vec3.atCenterOf(pos).distanceToSqr(eye);
-                    if (distance < bestDist) {
-                        bestDist = distance;
-                        best = new HotbarTarget(slot);
-                    }
-                }
-            }
+        BlockPos origin = BlockPos.containing(mc.player.getEyePosition());
+        if (!origin.equals(previewOrigin)) {
+            previewOrigin = origin;
+            previewCursor = 0;
         }
-        return best;
+        for (int i = 0; i < PREVIEW_SCAN_BUDGET; i++) {
+            BlockPos delta = PREVIEW[previewCursor];
+            previewCursor = (previewCursor + 1) % PREVIEW.length;
+            BlockPos pos = origin.offset(delta.getX(), delta.getY(), delta.getZ());
+            if (!mc.level.hasChunkAt(pos) || !mc.level.getBlockState(pos).isAir()) continue;
+            BlockState desired = schematic.getBlockState(pos);
+            if (desired.isAir()) continue;
+            int slot = hotbarSlot(mc, desired.getBlock().asItem());
+            if (slot >= 0) return new HotbarTarget(slot);
+        }
+        return null;
     }
 
     private static int hotbarSlot(Minecraft mc, Item desired) {

@@ -165,11 +165,14 @@ public final class DonutVisionScreen extends Screen {
                         value -> AutoAttack.setInterval(200 + (int)Math.round(value * 2800)));
                 action(() -> "Refresh Block ESP", "Recheck loaded chunks without clearing highlights",
                         x1, startY + 370, panelWidth - 42, BlockEsp::refresh);
-                slider("Printer build radius", "1.5 - 4.4 blocks / vanilla reach only",
+                slider("Printer build radius", "Up to 4.5 blocks; server enforces reach",
                         x1, startY + 448, panelWidth - 42,
-                        () -> (SchematicAssist.snapRadius() - 1.5) / 2.9,
-                        value -> SchematicAssist.setSnapRadius(1.5 + value * 2.9));
-                contentBottom = startY + 650;
+                        () -> (SchematicAssist.snapRadius() - 1.5) / 3.0,
+                        value -> SchematicAssist.setSnapRadius(1.5 + value * 3.0));
+                toggle("Air-first (with support)", "Higher blocks first when a face exists",
+                        x1, startY + 540,
+                        SchematicAssist::airFirst, SchematicAssist::toggleAirFirst);
+                contentBottom = startY + 735;
             }
             case COLORS -> contentBottom = startY + 389;
             case BASES -> {
@@ -334,7 +337,7 @@ public final class DonutVisionScreen extends Screen {
             g.text(font, SchematicAssist.enabled() ? "SCHEMATIC PRINTER STATUS" : "LIVE BLOCK ESP STATUS", left + 28, y + 11, DIM, false);
             g.text(font, SchematicAssist.enabled() ? SchematicAssist.status() : BlockEsp.statusLabel(), left + 28, y + 29, ORANGE_BRIGHT, false);
         } else if (page == Page.SETTINGS) {
-            int y = top + 600;
+            int y = top + 685;
             rounded(g, left + 17, y, panelWidth - 42, 45, 5, CARD);
             g.text(font, BlockEsp.statusLabel(), left + 29, y + 14, ORANGE_BRIGHT, false);
             g.text(font, "Macro stops when you exit a world or close Minecraft", left + 29, y + 29, DIM, false);
