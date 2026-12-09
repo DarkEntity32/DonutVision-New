@@ -103,7 +103,7 @@ public final class DonutVisionClient implements ClientModInitializer {
         schematicKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.donutvision.schematic_assist", InputConstants.Type.KEYSYM, InputConstants.KEY_F12, category));
 
-        System.out.println("[DonutVision] 1.9.9 experimental AirPlace patch loaded. Menu keys: Right Shift or F10.");
+        System.out.println("[DonutVision] 1.9.9 TURBO Printer 4-40 blocks/s loaded. Menu keys: Right Shift or F10.");
         ClientSettings.load();
         EspOverlay.install();
         BaseFinderHud.install();
@@ -129,7 +129,7 @@ public final class DonutVisionClient implements ClientModInitializer {
         }
         if (!welcomeShown) {
             welcomeShown = true;
-            notify(mc, "v1.9.9 loaded! Experimental AirPlace available in Settings. Printer ON/OFF: Right Shift > Modules (first switch), or F12.");
+            notify(mc, "v1.9.9-TURBO loaded! Printer speed: Right Shift > Settings (4-40/s). ON/OFF: Modules or F12.");
         }
         while (freecamKey.consumeClick()) {
             Freecam.toggle(mc);

@@ -157,26 +157,29 @@ public final class DonutVisionScreen extends Screen {
                 toggle("Air-first (supported)", "Prefer upper blocks with real support",
                         x2, startY,
                         SchematicAssist::airFirst, SchematicAssist::toggleAirFirst);
-                slider("Block ESP range", "10 blocks to infinity", x1, startY + 74, panelWidth - 42,
+                slider("Printer speed", "4 - 40 placement attempts/s; server may limit", x1, startY + 74, panelWidth - 42,
+                        () -> (SchematicAssist.placeRate() - 4.0) / 36.0,
+                        value -> SchematicAssist.setPlaceRate(4 + 4 * (int)Math.round(value * 9.0)));
+                slider("Block ESP range", "10 blocks to infinity", x1, startY + 165, panelWidth - 42,
                         () -> BlockEsp.stepIndex(BlockEsp.radius()) / (double)(BlockEsp.RANGE_STEPS.length - 1),
                         value -> BlockEsp.setRadius(BlockEsp.stepValue((int)Math.round(value * (BlockEsp.RANGE_STEPS.length - 1)))));
-                slider("Player ESP range", "10 blocks to infinity", x1, startY + 165, panelWidth - 42,
+                slider("Player ESP range", "10 blocks to infinity", x1, startY + 256, panelWidth - 42,
                         () -> BlockEsp.stepIndex(PlayerEsp.radius()) / (double)(BlockEsp.RANGE_STEPS.length - 1),
                         value -> PlayerEsp.setRadius(BlockEsp.stepValue((int)Math.round(value * (BlockEsp.RANGE_STEPS.length - 1)))));
-                slider("Freecam speed", "0.20 - 1.50", x1, startY + 256, panelWidth - 42,
+                slider("Freecam speed", "0.20 - 1.50", x1, startY + 347, panelWidth - 42,
                         () -> (Freecam.speed() - 0.2) / 1.3,
                         value -> Freecam.setSpeed(0.2 + value * 1.3));
                 slider("Macro interval", "200 - 3000 ms  /  only while Minecraft is open",
-                        x1, startY + 347, panelWidth - 42,
+                        x1, startY + 438, panelWidth - 42,
                         () -> (AutoAttack.intervalMs() - 200.0) / 2800.0,
                         value -> AutoAttack.setInterval(200 + (int)Math.round(value * 2800)));
                 action(() -> "Refresh Block ESP", "Recheck loaded chunks without clearing highlights",
-                        x1, startY + 444, panelWidth - 42, BlockEsp::refresh);
+                        x1, startY + 535, panelWidth - 42, BlockEsp::refresh);
                 slider("Printer build radius", "Up to 4.5 blocks; server enforces reach",
-                        x1, startY + 522, panelWidth - 42,
+                        x1, startY + 613, panelWidth - 42,
                         () -> (SchematicAssist.snapRadius() - 1.5) / 3.0,
                         value -> SchematicAssist.setSnapRadius(1.5 + value * 3.0));
-                contentBottom = startY + 775;
+                contentBottom = startY + 866;
             }
             case COLORS -> contentBottom = startY + 389;
             case BASES -> {
@@ -258,7 +261,7 @@ public final class DonutVisionScreen extends Screen {
         g.fill(left + 16, top + 1, left + 21, top + 52, 0x55FF8A25);
         g.text(font, "DONUT", left + 30, top + 18, TEXT, true);
         g.text(font, "VISION", left + 66, top + 18, ORANGE_BRIGHT, true);
-        g.text(font, "v1.9.9-AP // RSHIFT + F10", left + panelWidth - 167, top + 18, DIM, false);
+        g.text(font, "v1.9.9-TURBO // F10", left + panelWidth - 167, top + 18, DIM, false);
 
         double pulse = (Math.sin(now / 1_000_000_000.0 * 2.5) + 1.0) / 2.0;
         int pulseW = 18 + (int)(pulse * 18);
@@ -341,7 +344,7 @@ public final class DonutVisionScreen extends Screen {
             g.text(font, SchematicAssist.enabled() ? "SCHEMATIC PRINTER STATUS" : "LIVE BLOCK ESP STATUS", left + 28, y + 11, DIM, false);
             g.text(font, SchematicAssist.enabled() ? SchematicAssist.status() : BlockEsp.statusLabel(), left + 28, y + 29, ORANGE_BRIGHT, false);
         } else if (page == Page.SETTINGS) {
-            int y = top + 765;
+            int y = top + 856;
             rounded(g, left + 17, y, panelWidth - 42, 45, 5, CARD);
             g.text(font, BlockEsp.statusLabel(), left + 29, y + 14, ORANGE_BRIGHT, false);
             g.text(font, "Macro stops when you exit a world or close Minecraft", left + 29, y + 29, DIM, false);
@@ -410,6 +413,7 @@ public final class DonutVisionScreen extends Screen {
             case "Y to" -> "Y " + BaseFinder.maxY();
             case "Base sensitivity" -> BaseFinder.sensitivity() + "%";
             case "Macro interval" -> AutoAttack.intervalLabel();
+            case "Printer speed" -> SchematicAssist.placeRateLabel();
             case "Printer build radius" -> String.format(Locale.ROOT, "%.2f blocks", SchematicAssist.snapRadius());
             default -> String.format(Locale.ROOT, "%.2f", Freecam.speed());
         };

@@ -33,6 +33,7 @@ public final class ClientSettings {
             AutoAttack.setInterval(parseInt(data.getProperty("autoAttackIntervalMs"), 800));
             // Smart placement, like the attack macro, starts OFF after launch.
             SchematicAssist.setSnapRadius(parseDouble(data.getProperty("printerRadius", "4.25"), 4.25));
+            SchematicAssist.setPlaceRate(parseInt(data.getProperty("printerPlaceRate"), 20));
             SchematicAssist.setAirFirst(Boolean.parseBoolean(data.getProperty("printerAirFirst", "true")));
             SchematicAssist.setAirPlaceEnabled(Boolean.parseBoolean(data.getProperty("printerAirPlace", "false")));
             // The macro deliberately starts OFF on each game launch.
@@ -55,6 +56,7 @@ public final class ClientSettings {
         Properties data = new Properties();
         data.setProperty("espEnabled", Boolean.toString(DonutVisionClient.espEnabled()));
         data.setProperty("printerRadius", Double.toString(SchematicAssist.snapRadius()));
+        data.setProperty("printerPlaceRate", Integer.toString(SchematicAssist.placeRate()));
         data.setProperty("printerAirFirst", Boolean.toString(SchematicAssist.airFirst()));
         data.setProperty("printerAirPlace", Boolean.toString(SchematicAssist.airPlaceEnabled()));
         data.setProperty("blockTracers", Boolean.toString(DonutVisionClient.blockTracers()));

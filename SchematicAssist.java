@@ -41,7 +41,12 @@ public final class SchematicAssist {
     private static final double VANILLA_REACH = 4.5;
     private static final int MAX_SCAN = 5;
     private static final int HOTBAR_PREVIEW_RANGE = 10;
-    private static final int PLACE_DELAY_TICKS = 5;
+    // 20 client ticks per second: 40/s means at most two attempts each tick.
+    // This is a requested rate, not a promise that a multiplayer server accepts it.
+    private static final int MIN_PLACE_RATE = 4;
+    private static final int MAX_PLACE_RATE = 40;
+    private static final int MAX_ATTEMPTS_PER_TICK = 2;
+    private static final int NO_TARGET_RETRY_TICKS = 4;
     private static final int RETRY_DELAY_TICKS = 25;
     private static final int PREVIEW_SCAN_BUDGET = 320;
     private static final BlockPos[] NEAR_FIRST = orderedOffsets(MAX_SCAN, false);
@@ -52,6 +57,8 @@ public final class SchematicAssist {
     private static boolean airFirst = true;
     private static boolean airPlaceEnabled = false;
     private static double radius = VANILLA_REACH;
+    private static int placeRate = 20; // 5x faster than the original 5-tick delay
+    private static double placementCredits;
     private static int previewCursor;
     private static BlockPos previewOrigin;
     private static String status = "OFF";
@@ -83,6 +90,11 @@ public final class SchematicAssist {
         airFirst = !airFirst;
         ClientSettings.save();
     }
+    public static int placeRate() { return placeRate; }
+    public static String placeRateLabel() { return placeRate + " blocks/s"; }
+    public static void setPlaceRate(int value) {
+        placeRate = Math.max(MIN_PLACE_RATE, Math.min(MAX_PLACE_RATE, value));
+    }
     public static double snapRadius() { return radius; }
     public static void setSnapRadius(double value) {
         if (Double.isFinite(value)) radius = Math.max(1.5, Math.min(VANILLA_REACH, value));
@@ -92,6 +104,7 @@ public final class SchematicAssist {
         enabled = value;
         nextAttempt = 0;
         clickUntil = 0;
+        placementCredits = 0;
         attemptedPositions.clear();
         previewCursor = 0;
         previewOrigin = null;
@@ -119,13 +132,17 @@ public final class SchematicAssist {
         if (mc.player == null || mc.level == null || mc.gameMode == null
                 || mc.gameMode.isSpectator()) { status = "No game world"; return; }
         if (!litematicaLoaded()) { status = "Litematica is not installed"; return; }
-        if (mc.screen != null || Freecam.active()) return;
+        if (mc.screen != null || Freecam.active()) {
+            placementCredits = 0;
+            return;
+        }
 
         Level schematic = schematicWorld();
         if (schematic == null) {
             status = reflectionError.isEmpty()
                     ? "No Litematica schematic world"
                     : "Cannot read Litematica (see log)";
+            placementCredits = 0;
             return;
         }
         if (schematic != lastSchematic) {
@@ -133,66 +150,83 @@ public final class SchematicAssist {
             attemptedPositions.clear();
             previewOrigin = null;
             previewCursor = 0;
+            placementCredits = 0;
         }
         if (!mc.options.keyUse.isDown() && ticks > clickUntil) {
-            status = "ON - hold RMB to build";
+            placementCredits = 0; // never queue a burst after RMB is released
+            status = "ON - hold RMB to build (" + placeRate + "/s)";
             return;
         }
-        if (ticks < nextAttempt) return;
-        if (ticks % 20 == 0) attemptedPositions.entrySet().removeIf(entry -> entry.getValue() <= ticks);
+        if (ticks % 20 == 0) {
+            attemptedPositions.entrySet().removeIf(entry -> entry.getValue() <= ticks);
+        }
 
-        // Placement is searched independently of where the crosshair points.
-        SearchResult search = findPlaceable(mc, schematic);
-        if (search.placeable() != null) {
+        // Fixed-delay placement (5 ticks per block) was capped at 4/s. Now a
+        // token bucket makes speed user-configurable without timer threads or
+        // unbounded packet bursts. Credits are capped at two placements/tick.
+        placementCredits = Math.min(MAX_ATTEMPTS_PER_TICK,
+                placementCredits + placeRate / 20.0);
+        if (ticks < nextAttempt || placementCredits < 1.0) return;
+        int budget = Math.min(MAX_ATTEMPTS_PER_TICK, (int) placementCredits);
+
+        SearchResult lastSearch = null;
+        int placedThisTick = 0;
+        for (int attempts = 0; attempts < budget; attempts++) {
+            SearchResult search = findPlaceable(mc, schematic);
+            lastSearch = search;
+            if (search.placeable() == null) break;
+
             Candidate candidate = search.placeable();
-            int current = mc.player.getInventory().getSelectedSlot();
-            if (current != candidate.hotbarSlot()) {
+            int selected = mc.player.getInventory().getSelectedSlot();
+            if (selected != candidate.hotbarSlot()) {
                 mc.player.getInventory().setSelectedSlot(candidate.hotbarSlot());
-                status = "Hotbar -> slot " + (candidate.hotbarSlot() + 1);
-                nextAttempt = ticks + 2; // allow held-item packet to synchronize
+                // Keep one tick for held-slot synchronization with the server.
+                nextAttempt = ticks + 1;
+                status = "Hotbar -> " + (candidate.hotbarSlot() + 1)
+                        + " | Printer " + placeRate + "/s";
                 return;
             }
-            // Vanilla interaction with a real neighboring face; no reach bypass.
+
             InteractionResult result = mc.gameMode.useItemOn(
                     mc.player, InteractionHand.MAIN_HAND, candidate.hit());
             attemptedPositions.put(candidate.pos().asLong(), ticks + RETRY_DELAY_TICKS);
-            nextAttempt = ticks + PLACE_DELAY_TICKS;
+            placementCredits -= 1.0;
             if (result.consumesAction()) {
                 mc.player.swing(InteractionHand.MAIN_HAND);
-                status = candidate.airPlace()
-                        ? "AirPlace attempted: " + candidate.pos().toShortString()
-                        : "Placing: " + candidate.pos().toShortString();
+                placedThisTick++;
+                status = (candidate.airPlace() ? "AirPlace" : "Printer")
+                        + " " + placeRate + "/s: " + candidate.pos().toShortString();
             } else {
-                status = candidate.airPlace()
-                        ? "AirPlace refused (server or client rules)"
-                        : "Placement refused; check support";
+                status = "Placement refused (server or support)";
+                nextAttempt = ticks + NO_TARGET_RETRY_TICKS;
+                return;
             }
-            return;
         }
+        // If at least one attempt succeeded, check again next tick. Do not
+        // do a second expensive preview pass just because the next candidate
+        // happened to be unavailable on this same tick.
+        if (placedThisTick > 0 || lastSearch == null || lastSearch.placeable() != null) return;
 
-        // Previously broken: picking was entirely skipped when no placement
-        // face was available. A second pass finds the closest missing item
-        // regardless of available support, then updates the selected hotbar.
         HotbarTarget missing = findMissingItem(mc, schematic);
         if (missing != null) {
             int selected = mc.player.getInventory().getSelectedSlot();
             if (selected != missing.slot()) {
                 mc.player.getInventory().setSelectedSlot(missing.slot());
-                status = "Hotbar -> slot " + (missing.slot() + 1)
+                status = "Hotbar -> " + (missing.slot() + 1)
                         + " (move closer / add support)";
             } else {
                 status = "Item ready in slot " + (selected + 1)
                         + "; move closer / add support";
             }
-        } else if (search.missingItems()) {
+        } else if (lastSearch.missingItems()) {
             status = "Required blocks missing in hotbar 1-9";
-        } else if (search.hasTargets()) {
+        } else if (lastSearch.hasTargets()) {
             status = airPlaceEnabled ? "AirPlace: no clear reachable target"
                     : "AirPlace OFF: blocks need support";
         } else {
             status = "No unfinished schematic near player";
         }
-        nextAttempt = ticks + 8;
+        nextAttempt = ticks + NO_TARGET_RETRY_TICKS;
     }
 
     /**
@@ -205,6 +239,12 @@ public final class SchematicAssist {
         for (int dy = -range; dy <= range; dy++) {
             for (int dx = -range; dx <= range; dx++) {
                 for (int dz = -range; dz <= range; dz++) {
+                    // Eye-to-center varies by <1 block as the player moves.
+                    // Extremely far cube corners can never be within reach.
+                    if (range == MAX_SCAN) {
+                        double cutoff = range + 1.5;
+                        if (dx * dx + dy * dy + dz * dz > cutoff * cutoff) continue;
+                    }
                     offsets.add(new BlockPos(dx, dy, dz));
                 }
             }
